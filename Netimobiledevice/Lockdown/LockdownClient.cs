@@ -599,14 +599,15 @@ public abstract class LockdownClient : LockdownServiceProvider, IDisposable {
         // A pending trust dialog or a locked device answers every Pair request until the user acts on it.
         PairingCertificates pairingCertificates = CreatePairingCertificates();
         Stopwatch waited = Stopwatch.StartNew();
-        while (Pair(pairingCertificates) is LockdownError.PairingDialogResponsePending or LockdownError.PasswordProtected
+        LockdownError lastError;
+        while ((lastError = Pair(pairingCertificates)) is LockdownError.PairingDialogResponsePending or LockdownError.PasswordProtected
                && waited.Elapsed.TotalSeconds < timeoutSeconds) {
             Thread.Sleep(200);
         }
 
         // Get sessionId
         if (!ValidatePairing()) {
-            throw new FatalPairingException();
+            throw new FatalPairingException($"Pairing failed: {lastError}", new LockdownException(lastError));
         }
 
         // Now we are paied, reload data
