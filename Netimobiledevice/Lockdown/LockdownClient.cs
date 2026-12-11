@@ -607,7 +607,9 @@ public abstract class LockdownClient : LockdownServiceProvider, IDisposable {
 
         // Get sessionId
         if (!ValidatePairing()) {
-            throw new FatalPairingException($"Pairing failed: {lastError}", new LockdownException(lastError));
+            throw lastError == LockdownError.Success
+                ? new FatalPairingException()
+                : new FatalPairingException($"Pairing failed: {lastError}", new LockdownException(lastError));
         }
 
         // Now we are paied, reload data
