@@ -55,6 +55,44 @@ public class HeartbeatServiceTests {
     }
 
     [TestMethod]
+    public void ConnectAsync_Failure_ReachesTheCallerAndLeavesNoUnobservedTask() {
+        LockdownException failure = new LockdownException("connect failed");
+        _lockdown
+            .Setup(x => x.StartLockdownServiceAsync(
+                It.IsAny<string>(),
+                It.IsAny<bool>(),
+                It.IsAny<bool>(),
+                It.IsAny<CancellationToken>()))
+            .ThrowsAsync(failure);
+        bool unobserved = false;
+        void OnUnobserved(object? sender, UnobservedTaskExceptionEventArgs e) {
+            if (e.Exception.InnerExceptions.Contains(failure)) {
+                unobserved = true;
+            }
+        }
+
+        TaskScheduler.UnobservedTaskException += OnUnobserved;
+        try {
+            ConnectAndCatch(failure);
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+        }
+        finally {
+            TaskScheduler.UnobservedTaskException -= OnUnobserved;
+        }
+
+        Assert.IsFalse(unobserved);
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    private void ConnectAndCatch(LockdownException expected) {
+        HeartbeatService service = CreateService();
+        LockdownException thrown = Assert.ThrowsExactly<LockdownException>(
+            () => service.ConnectAsync(CancellationToken.None).GetAwaiter().GetResult());
+        Assert.AreSame(expected, thrown);
+    }
+
+    [TestMethod]
     public async Task StartAsync_ZeroInterval_DoesNotSendPolo() {
         // Arrange
         await using (HeartbeatService service = CreateService()) {

@@ -146,6 +146,8 @@ public abstract class LockdownService : IAsyncDisposable {
             catch (Exception ex) {
                 ResetConnectAttempt(tcs);
                 tcs.TrySetException(ex);
+                // Without a joined caller nobody awaits this task, and the finalizer would report it as unobserved.
+                _ = tcs.Task.Exception;
                 throw;
             }
         }
