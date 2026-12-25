@@ -198,17 +198,12 @@ public abstract class LockdownClient : LockdownServiceProvider, IDisposable {
             options.Add("EscrowBag", _pairRecord["EscrowBag"]);
         }
 
-        DictionaryNode response = Request("StartService", options).AsDictionaryNode();
-        if (response.ContainsKey("Error")) {
-            string error = response["Error"].AsStringNode().Value;
-            if (error == "PasswordProtected") {
-                throw new PasswordRequiredException("Your device is protected, please enter your passcode and try again");
-            }
-            else {
-                throw new ServiceStartException(error);
-            }
+        try {
+            return Request("StartService", options).AsDictionaryNode();
         }
-        return response;
+        catch (LockdownException ex) when (ex.LockdownError == LockdownError.PasswordProtected) {
+            throw new PasswordRequiredException("Your device is protected, please enter your passcode and try again");
+        }
     }
 
     private DictionaryNode Request(string request, DictionaryNode? options = null, bool verifyRequest = true) {
