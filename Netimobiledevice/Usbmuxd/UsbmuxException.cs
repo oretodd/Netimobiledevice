@@ -4,6 +4,8 @@ namespace Netimobiledevice.Usbmuxd;
 
 public class UsbmuxException : NetimobiledeviceException
 {
+    public int? ResultCode { get; init; }
+
     public UsbmuxException() : base() { }
 
     public UsbmuxException(string message) : base(message) { }

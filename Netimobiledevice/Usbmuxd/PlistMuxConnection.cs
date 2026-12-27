@@ -70,7 +70,7 @@ internal class PlistMuxConnection(UsbmuxdSocket sock, ILogger? logger = null) : 
 
         UsbmuxdResult result = (UsbmuxdResult) respPlist["Number"].AsIntegerNode().Value;
         if (result != UsbmuxdResult.Ok) {
-            throw new UsbmuxException($"Got an error message: {PropertyList.SaveAsString(respPlist, PlistFormat.Xml)}");
+            throw new UsbmuxException($"Got an error message: {PropertyList.SaveAsString(respPlist, PlistFormat.Xml)}") { ResultCode = (int) result };
         }
         return result;
     }
@@ -88,7 +88,7 @@ internal class PlistMuxConnection(UsbmuxdSocket sock, ILogger? logger = null) : 
 
         UsbmuxdResult result = (UsbmuxdResult) respPlist["Number"].AsIntegerNode().Value;
         if (result != UsbmuxdResult.Ok) {
-            throw new UsbmuxException($"Got an error message: {PropertyList.SaveAsString(respPlist, PlistFormat.Xml)}");
+            throw new UsbmuxException($"Got an error message: {PropertyList.SaveAsString(respPlist, PlistFormat.Xml)}") { ResultCode = (int) result };
         }
         return result;
     }
