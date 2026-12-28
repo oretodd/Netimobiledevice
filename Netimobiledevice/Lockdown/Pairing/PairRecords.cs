@@ -19,7 +19,7 @@ internal static class PairRecords
     /// <summary>
     /// Ensure the home folder exists and return its DirectoryInfo.
     /// </summary>
-    private static DirectoryInfo GetHomeFolder() {
+    public static DirectoryInfo GetHomeFolder() {
         var dir = new DirectoryInfo(HomeFolder);
         if (!dir.Exists) {
             dir.Create();
@@ -90,10 +90,7 @@ internal static class PairRecords
     public static DictionaryNode? GetLocalPairingRecord(string identifier, DirectoryInfo? pairingRecordsCacheDirectory, ILogger logger)
     {
         logger.LogDebug("Looking for Netimobiledevice pairing record");
-        string filePath = $"{identifier}.plist";
-        if (pairingRecordsCacheDirectory != null) {
-            filePath = Path.Combine(pairingRecordsCacheDirectory.FullName, filePath);
-        }
+        string filePath = Path.Combine(pairingRecordsCacheDirectory?.FullName ?? HomeFolder, $"{identifier}.plist");
 
         if (File.Exists(filePath)) {
             using (FileStream fs = File.OpenRead(filePath)) {

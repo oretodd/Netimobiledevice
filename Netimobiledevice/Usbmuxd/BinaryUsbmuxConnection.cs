@@ -18,7 +18,7 @@ internal class BinaryUsbmuxConnection(UsbmuxdSocket sock, ILogger? logger = null
 
         ResultResponse response = new ResultResponse(header, payload);
         if (response.Result != UsbmuxdResult.Ok) {
-            throw new UsbmuxException($"{messageType} failed with error code {response.Result}");
+            throw new UsbmuxException($"{messageType} failed with error code {response.Result}") { ResultCode = (int) response.Result };
         }
         return response.Result;
     }
@@ -33,7 +33,7 @@ internal class BinaryUsbmuxConnection(UsbmuxdSocket sock, ILogger? logger = null
 
         ResultResponse response = new ResultResponse(packet.Header, packet.Payload);
         if (response.Result != UsbmuxdResult.Ok) {
-            throw new UsbmuxException($"{messageType} failed with error code {response.Result}");
+            throw new UsbmuxException($"{messageType} failed with error code {response.Result}") { ResultCode = (int) response.Result };
         }
         return response.Result;
     }
@@ -89,7 +89,7 @@ internal class BinaryUsbmuxConnection(UsbmuxdSocket sock, ILogger? logger = null
 
         ResultResponse response = new ResultResponse(packet.Header, packet.Payload);
         if (response.Result != UsbmuxdResult.Ok) {
-            throw new UsbmuxException($"{UsbmuxdMessageType.Connect} failed with error code {response.Result}");
+            throw new UsbmuxException($"{UsbmuxdMessageType.Connect} failed with error code {response.Result}") { ResultCode = (int) response.Result };
         }
     }
 
@@ -110,7 +110,7 @@ internal class BinaryUsbmuxConnection(UsbmuxdSocket sock, ILogger? logger = null
 
         ResultResponse response = new ResultResponse(packet.Header, packet.Payload);
         if (response.Result != UsbmuxdResult.Ok) {
-            throw new UsbmuxException($"{UsbmuxdMessageType.Connect} failed with error code {response.Result}");
+            throw new UsbmuxException($"{UsbmuxdMessageType.Connect} failed with error code {response.Result}") { ResultCode = (int) response.Result };
         }
     }
 

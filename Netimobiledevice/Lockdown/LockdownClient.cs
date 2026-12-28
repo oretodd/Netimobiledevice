@@ -58,6 +58,8 @@ public abstract class LockdownClient : LockdownServiceProvider, IDisposable {
     /// </summary>
     public TransportTimeoutPolicy TimeoutPolicy { get; set; } = TransportTimeoutPolicy.UsbTight;
 
+    protected IProgress<PairingState>? PairingProgress { get; set; }
+
     protected readonly DirectoryInfo? _pairingRecordsCacheDirectory;
     /// <summary>
     /// The pairing record for the connected device
@@ -128,11 +130,7 @@ public abstract class LockdownClient : LockdownServiceProvider, IDisposable {
         _pairingRecordsCacheDirectory = pairingRecordsCacheDirectory;
         _port = port;
 
-        if (QueryType() != "com.apple.mobile.lockdown") {
-            throw new IncorrectModeException();
-        }
-
-        _allValues = GetValue()?.AsDictionaryNode() ?? [];
+        _allValues = ConnectionSteps.During(ConnectionStep.Details, ReadDetails);
 
         if (_allValues.TryGetValue("UniqueDeviceID", out PropertyNode? UdidNode)) {
             Udid = UdidNode.AsStringNode().Value;
@@ -287,15 +285,20 @@ public abstract class LockdownClient : LockdownServiceProvider, IDisposable {
         }
 
         _pairRecord = newPairRecord;
-        WriteStorageFile($"{Udid}.plist", PropertyList.SaveAsByteArray(_pairRecord, PlistFormat.Xml));
+        byte[] recordData = PropertyList.SaveAsByteArray(_pairRecord, PlistFormat.Xml);
+        if (_pairingRecordsCacheDirectory != null) {
+            WriteStorageFile(_pairingRecordsCacheDirectory, recordData);
+        }
 
         if (Medium == ConnectionMedium.Usbmux) {
-            byte[] recordData = PropertyList.SaveAsByteArray(_pairRecord, PlistFormat.Xml);
-            using (UsbmuxConnection mux = UsbmuxConnection.Create(logger: Logger)) {
-                if (mux is PlistMuxConnection plistMuxConnection) {
-                    long deviceId = _service?.MuxDevice?.DeviceId ?? -1;
-                    plistMuxConnection.SavePairRecord(Udid, deviceId, recordData);
-                }
+            try {
+                SavePairRecordToMux(recordData);
+            }
+            catch (Exception ex) {
+                // The device has already accepted this host identity; dropping the record would make it ask the user again.
+                Logger.LogWarning(ex, "usbmuxd did not store the accepted pair record; keeping a local copy");
+                PairingProgress?.Report(PairingState.PairRecordNotSaved);
+                KeepLocalCopy(recordData);
             }
         }
 
@@ -303,11 +306,38 @@ public abstract class LockdownClient : LockdownServiceProvider, IDisposable {
         return LockdownError.Success;
     }
 
+    protected virtual string UsbmuxAddress => string.Empty;
+
+    private void SavePairRecordToMux(byte[] recordData) {
+        using UsbmuxConnection mux = UsbmuxConnection.Create(UsbmuxAddress, Logger);
+        if (mux is PlistMuxConnection plistMuxConnection) {
+            plistMuxConnection.SavePairRecord(Udid, _service?.MuxDevice?.DeviceId ?? -1, recordData);
+        }
+    }
+
+    private void KeepLocalCopy(byte[] recordData) {
+        try {
+            WriteStorageFile(_pairingRecordsCacheDirectory ?? PairRecords.GetHomeFolder(), recordData);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) {
+            Logger.LogWarning(ex, "Could not keep a local copy of the pair record; it lasts only for this connection");
+        }
+    }
+
     private string QueryType() {
         return Request("QueryType").AsDictionaryNode()["Type"].AsStringNode().Value;
     }
 
-    private bool ValidatePairing() {
+    private DictionaryNode ReadDetails() {
+        if (QueryType() != "com.apple.mobile.lockdown") {
+            throw new IncorrectModeException();
+        }
+        return GetValue()?.AsDictionaryNode() ?? [];
+    }
+
+    private bool ValidatePairing() => ConnectionSteps.During(ConnectionStep.Session, OpenSession);
+
+    private bool OpenSession() {
         if (_pairRecord == null && !string.IsNullOrEmpty(Identifier)) {
             try {
                 FetchPairRecord();
@@ -391,11 +421,11 @@ public abstract class LockdownClient : LockdownServiceProvider, IDisposable {
         if (verifyRequest && responseDict.TryGetValue("Request", out PropertyNode? requestNode)) {
             if (requestNode.AsStringNode().Value != request) {
                 Logger.LogWarning("Request response did not contain our expected value {value}: {response}", requestNode, responseDict);
-                throw new LockdownException($"Incorrect response returned, as got {requestNode} instead of {request}");
+                throw new LockdownException(LockdownError.InvalidResponse, $"Incorrect response returned, as got {requestNode} instead of {request}");
             }
         }
         else if (verifyRequest) {
-            throw new LockdownException("Response did not contain the key \"Request\"");
+            throw new LockdownException(LockdownError.InvalidResponse, "Response did not contain the key \"Request\"");
         }
 
         if (responseDict.TryGetValue("Error", out PropertyNode? errorNode)) {
@@ -418,14 +448,10 @@ public abstract class LockdownClient : LockdownServiceProvider, IDisposable {
         return responseDict;
     }
 
-    private void WriteStorageFile(string filename, byte[] data) {
-        if (_pairingRecordsCacheDirectory != null) {
-            if (!_pairingRecordsCacheDirectory.Exists) {
-                _pairingRecordsCacheDirectory.Create();
-            }
-            string file = Path.Combine(_pairingRecordsCacheDirectory.FullName, filename);
-            File.WriteAllBytes(file, data);
-        }
+    private void WriteStorageFile(DirectoryInfo directory, byte[] data) {
+        directory.Create();
+        // The device supplies the UDID, so it must not be able to name a path outside the folder.
+        File.WriteAllBytes(Path.Combine(directory.FullName, Path.GetFileName($"{Udid}.plist")), data);
     }
 
     protected virtual void HandleAutoPair(bool autoPair, float timeout) {
@@ -439,7 +465,12 @@ public abstract class LockdownClient : LockdownServiceProvider, IDisposable {
             return;
         }
 
-        PairDevice(timeout);
+        try {
+            PairDevice(timeout);
+        }
+        catch (Exception ex) when (ConnectionSteps.Mark(ex, ConnectionStep.Trust)) {
+            throw;
+        }
     }
 
     protected virtual void FetchPairRecord() {
@@ -537,6 +568,7 @@ public abstract class LockdownClient : LockdownServiceProvider, IDisposable {
     /// <returns>Return <see langword="true"/> if the user accept pairing else <see langword="false"/>.</returns>
     public virtual async Task<bool> PairAsync(IProgress<PairingState> progress, CancellationToken cancellationToken) {
         PairingState? lastPairingReport = null;
+        PairingProgress = progress;
         PairingCertificates pairingCertificates = CreatePairingCertificates();
         while (!cancellationToken.IsCancellationRequested) {
             LockdownError? err = Pair(pairingCertificates);
@@ -591,11 +623,13 @@ public abstract class LockdownClient : LockdownServiceProvider, IDisposable {
             return true;
         }
 
+        PairingProgress?.Report(PairingState.Unpaired);
+
         // A pending trust dialog or a locked device answers every Pair request until the user acts on it.
         PairingCertificates pairingCertificates = CreatePairingCertificates();
         Stopwatch waited = Stopwatch.StartNew();
         LockdownError lastError;
-        while ((lastError = Pair(pairingCertificates)) is LockdownError.PairingDialogResponsePending or LockdownError.PasswordProtected
+        while ((lastError = PairAndReport(pairingCertificates)) is LockdownError.PairingDialogResponsePending or LockdownError.PasswordProtected
                && waited.Elapsed.TotalSeconds < timeoutSeconds) {
             Thread.Sleep(200);
         }
@@ -611,6 +645,12 @@ public abstract class LockdownClient : LockdownServiceProvider, IDisposable {
         _allValues = GetValue()?.AsDictionaryNode() ?? [];
         Udid = _allValues["UniqueDeviceID"].AsStringNode().Value;
         return IsPaired;
+    }
+
+    private LockdownError PairAndReport(PairingCertificates pairingCertificates) {
+        LockdownError error = Pair(pairingCertificates);
+        PairingProgress?.Report((PairingState) error);
+        return error;
     }
 
     public virtual void SavePairRecord() {

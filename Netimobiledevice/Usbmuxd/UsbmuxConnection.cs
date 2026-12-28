@@ -1,4 +1,5 @@
 ﻿using Microsoft.Extensions.Logging;
+using Netimobiledevice.Lockdown;
 using Netimobiledevice.Plist;
 using Netimobiledevice.Usbmuxd.Responses;
 using System;
@@ -50,38 +51,12 @@ internal abstract class UsbmuxConnection(UsbmuxdSocket socket, UsbmuxdVersion pr
 
         Sock.SetTimeout(connectionTimeout);
         byte[] headerBuffer = Sock.Receive(UsbmuxdHeader.SIZE);
-        int recievedLength = headerBuffer.Length;
-        if (recievedLength < 0) {
-            Logger?.LogError("Error receiving packet: {recievedLength}", recievedLength);
-            return recievedLength;
-        }
-        if (recievedLength < UsbmuxdHeader.SIZE) {
-            Logger?.LogError("Received packet is too small, got {recievedLength} bytes!", recievedLength);
-            return recievedLength;
-        }
-
         header = UsbmuxdHeader.FromBytes(headerBuffer);
-        byte[] payloadLoc = [];
-
         int payloadSize = header.Length - UsbmuxdHeader.SIZE;
         if (payloadSize > 0) {
-            uint rsize = 0;
-            do {
-                Sock.SetTimeout(connectionTimeout);
-                payloadLoc = Sock.Receive(payloadSize);
-                int res = payloadLoc.Length;
-                if (res < 0) {
-                    break;
-                }
-                rsize += (uint) res;
-            } while (rsize < payloadSize);
-            if (rsize != payloadSize) {
-                Logger?.LogError("Error receiving payload of size {payloadSize} (bytes received: {rsize})", payloadSize, rsize);
-                throw new UsbmuxException("Bad Message");
-            }
+            payload = Sock.Receive(payloadSize);
         }
 
-        payload = payloadLoc;
         return header.Length;
     }
 
@@ -92,13 +67,9 @@ internal abstract class UsbmuxConnection(UsbmuxdSocket socket, UsbmuxdVersion pr
 
         byte[] headerBuffer = new byte[UsbmuxdHeader.SIZE];
         int recievedLength = await Sock.ReceiveAsync(headerBuffer, cancellationToken).ConfigureAwait(false);
-        if (recievedLength < 0) {
-            Logger?.LogError("Error receiving packet: {recievedLength}", recievedLength);
-            throw new UsbmuxException($"Error receiving packet: {recievedLength}");
-        }
         if (recievedLength < UsbmuxdHeader.SIZE) {
             Logger?.LogError("Received packet is too small, got {recievedLength} bytes instead of {headerSize}!", recievedLength, UsbmuxdHeader.SIZE);
-            throw new UsbmuxException($"Received packet is too small, got {recievedLength} bytes instead of {UsbmuxdHeader.SIZE}!");
+            throw new UsbmuxException($"Received packet is too small, got {recievedLength} bytes instead of {UsbmuxdHeader.SIZE}!") { Failure = UsbmuxFailure.ShortReply };
         }
 
         UsbmuxdHeader header = UsbmuxdHeader.FromBytes(headerBuffer);
@@ -106,18 +77,10 @@ internal abstract class UsbmuxConnection(UsbmuxdSocket socket, UsbmuxdVersion pr
         int payloadSize = header.Length - UsbmuxdHeader.SIZE;
         byte[] payload = new byte[payloadSize];
         if (payloadSize > 0) {
-            int rsize = 0;
-            do {
-                Sock.SetTimeout(connectionTimeout);
-                int res = await Sock.ReceiveAsync(payload, cancellationToken).ConfigureAwait(false);
-                if (res < 0) {
-                    break;
-                }
-                rsize += res;
-            } while (rsize < payloadSize);
+            int rsize = await Sock.ReceiveAsync(payload, cancellationToken).ConfigureAwait(false);
             if (rsize != payloadSize) {
                 Logger?.LogError("Error receiving payload of size {payloadSize} (bytes received: {rsize})", payloadSize, rsize);
-                throw new UsbmuxException("Bad Message");
+                throw new UsbmuxException("Bad Message") { Failure = UsbmuxFailure.ShortReply };
             }
         }
 
@@ -179,7 +142,7 @@ internal abstract class UsbmuxConnection(UsbmuxdSocket socket, UsbmuxdVersion pr
                 sent += res;
             }
             catch (SocketException ex) {
-                throw new UsbmuxException($"Failed to send {payload.Length} bytes; actually sent {res}", ex);
+                throw new UsbmuxException($"Failed to send {payload.Length} bytes; actually sent {res}", ex) { Failure = UsbmuxFailure.SendFailed };
             }
         }
         if (sent != header.Length) {
@@ -217,7 +180,7 @@ internal abstract class UsbmuxConnection(UsbmuxdSocket socket, UsbmuxdVersion pr
                 sent += await Sock.SendAsync(payload, cancellationToken).ConfigureAwait(false);
             }
             catch (SocketException ex) {
-                throw new UsbmuxException($"Failed to send {payload.Length} bytes", ex);
+                throw new UsbmuxException($"Failed to send {payload.Length} bytes", ex) { Failure = UsbmuxFailure.SendFailed };
             }
         }
         if (sent != header.Length) {
@@ -261,7 +224,10 @@ internal abstract class UsbmuxConnection(UsbmuxdSocket socket, UsbmuxdVersion pr
         return Sock.GetInternalSocket();
     }
 
-    public static UsbmuxConnection Create(string usbmuxAddress = "", ILogger? logger = null) {
+    public static UsbmuxConnection Create(string usbmuxAddress = "", ILogger? logger = null) =>
+        ConnectionSteps.During(ConnectionStep.UsbService, () => Open(usbmuxAddress, logger));
+
+    private static UsbmuxConnection Open(string usbmuxAddress, ILogger? logger) {
         // First attempt to connect with possibly the wrong version header (using Plist protocol)
         UsbmuxdSocket sock = new UsbmuxdSocket(usbmuxAddress: usbmuxAddress);
 
@@ -299,7 +265,7 @@ internal abstract class UsbmuxConnection(UsbmuxdSocket socket, UsbmuxdVersion pr
         AssertNotConnected();
         ReceivePacket(out UsbmuxdHeader header, out byte[] payload);
         if (expectedTag > -1 && header.Tag != expectedTag) {
-            throw new UsbmuxException($"Reply tag mismatch expected {expectedTag} but got {header.Tag}");
+            throw new UsbmuxException($"Reply tag mismatch expected {expectedTag} but got {header.Tag}") { Failure = UsbmuxFailure.BadReply };
         }
         return new UsbmuxPacket(header, payload);
     }
@@ -308,7 +274,7 @@ internal abstract class UsbmuxConnection(UsbmuxdSocket socket, UsbmuxdVersion pr
         AssertNotConnected();
         UsbmuxPacket packet = await ReceivePacketAsync(cancellationToken).ConfigureAwait(false);
         if (expectedTag > -1 && packet.Header.Tag != expectedTag) {
-            throw new UsbmuxException($"Reply tag mismatch expected {expectedTag} but got {packet.Header.Tag}");
+            throw new UsbmuxException($"Reply tag mismatch expected {expectedTag} but got {packet.Header.Tag}") { Failure = UsbmuxFailure.BadReply };
         }
         return packet;
     }

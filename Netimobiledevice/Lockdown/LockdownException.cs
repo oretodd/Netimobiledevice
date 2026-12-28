@@ -11,5 +11,10 @@ public class LockdownException : NetimobiledeviceException
         LockdownError = lockdownError;
     }
 
+    public LockdownException(LockdownError lockdownError, string message) : base(message)
+    {
+        LockdownError = lockdownError;
+    }
+
     public LockdownException(string message) : base(message) { }
 }

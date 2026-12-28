@@ -70,16 +70,28 @@ internal class UsbmuxdSocket
     public byte[] Receive(int size)
     {
         byte[] buf = new byte[size];
-        int received = socket.Receive(buf);
-        if (received != size) {
-            throw new UsbmuxException($"Received {received} bytes; expected {size} bytes");
+        int received = 0;
+        while (received < size) {
+            int read = socket.Receive(buf, received, size - received, SocketFlags.None);
+            if (read == 0) {
+                throw new UsbmuxException($"Received {received} bytes; expected {size} bytes") { Failure = UsbmuxFailure.ShortReply };
+            }
+            received += read;
         }
         return buf;
     }
 
     public async Task<int> ReceiveAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
     {
-        return await socket.ReceiveAsync(buffer, cancellationToken).ConfigureAwait(false);
+        int received = 0;
+        while (received < buffer.Length) {
+            int read = await socket.ReceiveAsync(buffer[received..], cancellationToken).ConfigureAwait(false);
+            if (read == 0) {
+                break;
+            }
+            received += read;
+        }
+        return received;
     }
 
     public int Send(byte[] message)
