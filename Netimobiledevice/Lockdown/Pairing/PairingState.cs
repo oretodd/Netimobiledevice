@@ -24,5 +24,9 @@ public enum PairingState
     /// <summary>
     /// The device is not currently paired
     /// </summary>
-    Unpaired = LockdownError.PairingFailed
+    Unpaired = LockdownError.PairingFailed,
+    /// <summary>
+    /// The user accepted the pairing, but usbmuxd did not store the pair record.
+    /// </summary>
+    PairRecordNotSaved = LockdownError.SavePairRecordFailed
 }

@@ -65,7 +65,7 @@ internal class PlistMuxConnection(UsbmuxdSocket sock, ILogger? logger = null) : 
 
         string msgType = respPlist["MessageType"].AsStringNode().Value;
         if (msgType != "Result") {
-            throw new UsbmuxException($"Got an invalid message: {response}");
+            throw new UsbmuxException($"Got an invalid message: {response}") { Failure = UsbmuxFailure.BadReply };
         }
 
         UsbmuxdResult result = (UsbmuxdResult) respPlist["Number"].AsIntegerNode().Value;
@@ -83,7 +83,7 @@ internal class PlistMuxConnection(UsbmuxdSocket sock, ILogger? logger = null) : 
 
         string msgType = respPlist["MessageType"].AsStringNode().Value;
         if (msgType != "Result") {
-            throw new UsbmuxException($"Got an invalid message: {response}");
+            throw new UsbmuxException($"Got an invalid message: {response}") { Failure = UsbmuxFailure.BadReply };
         }
 
         UsbmuxdResult result = (UsbmuxdResult) respPlist["Number"].AsIntegerNode().Value;
@@ -156,7 +156,7 @@ internal class PlistMuxConnection(UsbmuxdSocket sock, ILogger? logger = null) : 
     public PlistResponse ReceivePlist(int expectedTag) {
         (UsbmuxdHeader header, byte[] payload) = Receive(expectedTag);
         if (header.Message != UsbmuxdMessageType.Plist) {
-            throw new UsbmuxException($"Received non-plist type {header}");
+            throw new UsbmuxException($"Received non-plist type {header}") { Failure = UsbmuxFailure.BadReply };
         }
 
         PlistResponse response = new PlistResponse(header, payload);
@@ -166,7 +166,7 @@ internal class PlistMuxConnection(UsbmuxdSocket sock, ILogger? logger = null) : 
     public async Task<PlistResponse> ReceivePlistAsync(int expectedTag, CancellationToken cancellationToken = default) {
         UsbmuxPacket packet = await ReceiveAsync(expectedTag, cancellationToken).ConfigureAwait(false);
         if (packet.Header.Message != UsbmuxdMessageType.Plist) {
-            throw new UsbmuxException($"Received non-plist type {packet.Header}");
+            throw new UsbmuxException($"Received non-plist type {packet.Header}") { Failure = UsbmuxFailure.BadReply };
         }
 
         PlistResponse response = new PlistResponse(packet.Header, packet.Payload);
@@ -213,7 +213,7 @@ internal class PlistMuxConnection(UsbmuxdSocket sock, ILogger? logger = null) : 
                 RemoveDevice(dict["DeviceID"].AsIntegerNode().SignedValue);
             }
             else {
-                throw new UsbmuxException($"Invalid packet type received: {entry}");
+                throw new UsbmuxException($"Invalid packet type received: {entry}") { Failure = UsbmuxFailure.BadReply };
             }
         }
     }
@@ -237,7 +237,7 @@ internal class PlistMuxConnection(UsbmuxdSocket sock, ILogger? logger = null) : 
                 RemoveDevice(dict["DeviceID"].AsIntegerNode().SignedValue);
             }
             else {
-                throw new UsbmuxException($"Invalid packet type received: {entry}");
+                throw new UsbmuxException($"Invalid packet type received: {entry}") { Failure = UsbmuxFailure.BadReply };
             }
         }
     }

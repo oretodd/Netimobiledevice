@@ -1,7 +1,9 @@
 using Microsoft.Extensions.Logging;
 using Netimobiledevice.Lockdown;
+using Netimobiledevice.Lockdown.Pairing;
 using Netimobiledevice.Plist;
 using Netimobiledevice.Usbmuxd;
+using System;
 using System.Threading.Tasks;
 
 namespace Netimobiledevice;
@@ -24,8 +26,10 @@ public static class MobileDevice {
     /// <returns></returns>
     public static UsbmuxLockdownClient CreateUsingUsbmux(string serial = "", string identifier = "", string label = LockdownClient.DEFAULT_CLIENT_NAME,
         bool autopair = true, UsbmuxdConnectionType? connectionType = null, float? pairTimeout = null, string localHostname = "", DictionaryNode? pairRecord = null,
-        string pairingRecordsCacheDir = "", ushort port = LockdownClient.SERVICE_PORT, string usbmuxAddress = "", ILogger? logger = null) {
-        ServiceConnection service = ServiceConnection.CreateUsingUsbmux(serial, port, connectionType: connectionType, usbmuxAddress: usbmuxAddress, logger: logger);
+        string pairingRecordsCacheDir = "", ushort port = LockdownClient.SERVICE_PORT, string usbmuxAddress = "", ILogger? logger = null,
+        IProgress<PairingState>? pairingProgress = null) {
+        ServiceConnection service = ConnectionSteps.During(ConnectionStep.Connect,
+            () => ServiceConnection.CreateUsingUsbmux(serial, port, connectionType: connectionType, usbmuxAddress: usbmuxAddress, logger: logger));
 
         string systemBuid = string.Empty;
 
@@ -33,7 +37,7 @@ public static class MobileDevice {
         using (UsbmuxConnection client = UsbmuxConnection.Create(usbmuxAddress: usbmuxAddress, logger)) {
             if (client is PlistMuxConnection plistClient) {
                 // Only the Plist version of usbmuxd supports this message type
-                systemBuid = plistClient.GetBuid();
+                systemBuid = ConnectionSteps.During(ConnectionStep.UsbService, plistClient.GetBuid);
                 usePlistUsbmuxLockdownClient = true;
             }
         }
@@ -46,11 +50,11 @@ public static class MobileDevice {
         if (usePlistUsbmuxLockdownClient) {
             return PlistUsbmuxLockdownClient.Create(service, identifier: identifier, label: label, systemBuid: systemBuid, localHostname: localHostname,
                 pairRecord: pairRecord, pairingRecordsCacheFolder: pairingRecordsCacheDir, pairTimeout: pairTimeout, autopair: autopair, usbmuxAddress: usbmuxAddress,
-                logger: logger);
+                logger: logger, pairingProgress: pairingProgress);
         }
         return UsbmuxLockdownClient.Create(service, identifier: identifier, label: label, systemBuid: systemBuid, localHostname: localHostname,
             pairRecord: pairRecord, pairingRecordsCacheFolder: pairingRecordsCacheDir, pairTimeout: pairTimeout, autopair: autopair, usbmuxAddress: usbmuxAddress,
-            logger: logger);
+            logger: logger, pairingProgress: pairingProgress);
     }
 
     /// <summary>
@@ -79,7 +83,7 @@ public static class MobileDevice {
         using (UsbmuxConnection client = UsbmuxConnection.Create(usbmuxAddress: usbmuxAddress, logger)) {
             if (client is PlistMuxConnection plistClient) {
                 // Only the Plist version of usbmuxd supports this message type
-                systemBuid = plistClient.GetBuid();
+                systemBuid = ConnectionSteps.During(ConnectionStep.UsbService, plistClient.GetBuid);
                 usePlistUsbmuxLockdownClient = true;
             }
         }
@@ -138,7 +142,13 @@ public static class MobileDevice {
     public static async Task<TcpLockdownClient> CreateUsingTcpAsync(string hostname, string identifier = "", string label = LockdownClient.DEFAULT_CLIENT_NAME, bool autopair = true,
         float? pairTimeout = null, string localHostname = "", DictionaryNode? pairRecord = null, string pairingRecordsCacheDir = "",
         ushort port = LockdownClient.SERVICE_PORT, int connectionTimeout = 10_000, ILogger? logger = null) {
-        ServiceConnection service = await ServiceConnection.CreateUsingTcpAsync(hostname, port, connectionTimeout, logger).ConfigureAwait(false);
+        ServiceConnection service;
+        try {
+            service = await ServiceConnection.CreateUsingTcpAsync(hostname, port, connectionTimeout, logger).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ConnectionSteps.Mark(ex, ConnectionStep.Connect)) {
+            throw;
+        }
         TcpLockdownClient client = TcpLockdownClient.Create(service, identifier: identifier, label: label, localHostname: localHostname, pairRecord: pairRecord,
             pairingRecordsCacheFolder: pairingRecordsCacheDir, pairTimeout: pairTimeout, autopair: autopair, port: port, hostname: hostname, logger: logger);
         return client;

@@ -1,5 +1,6 @@
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
+using Netimobiledevice.Lockdown;
 using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
@@ -88,8 +89,10 @@ public static class Usbmux {
     public static List<UsbmuxdDevice> GetDeviceList(string usbmuxAddress = "", ILogger? logger = null) {
         logger ??= NullLogger.Instance;
         using (UsbmuxConnection muxConnection = UsbmuxConnection.Create(usbmuxAddress, logger)) {
-            muxConnection.UpdateDeviceList(100);
-            return muxConnection.Devices;
+            return ConnectionSteps.During(ConnectionStep.UsbService, () => {
+                muxConnection.UpdateDeviceList(100);
+                return muxConnection.Devices;
+            });
         }
     }
 
