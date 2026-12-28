@@ -293,6 +293,7 @@ public abstract class LockdownClient : LockdownServiceProvider, IDisposable {
         if (Medium == ConnectionMedium.Usbmux) {
             try {
                 SavePairRecordToMux(recordData);
+                DropLocalCopy();
             }
             catch (Exception ex) {
                 // The device has already accepted this host identity; dropping the record would make it ask the user again.
@@ -321,6 +322,15 @@ public abstract class LockdownClient : LockdownServiceProvider, IDisposable {
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) {
             Logger.LogWarning(ex, "Could not keep a local copy of the pair record; it lasts only for this connection");
+        }
+    }
+
+    private void DropLocalCopy() {
+        try {
+            File.Delete(Path.Combine(PairRecords.HomeFolder, Path.GetFileName($"{Udid}.plist")));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) {
+            Logger.LogDebug(ex, "No local copy of the pair record was removed");
         }
     }
 
@@ -791,6 +801,7 @@ public abstract class LockdownClient : LockdownServiceProvider, IDisposable {
             // would still pass the !PairRecordValidated gate for a device that is no longer paired.
             PairRecordValidated = false;
             _pairRecord = null;
+            DropLocalCopy();
         }
     }
 
@@ -810,6 +821,7 @@ public abstract class LockdownClient : LockdownServiceProvider, IDisposable {
             // would still pass the !PairRecordValidated gate for a device that is no longer paired.
             PairRecordValidated = false;
             _pairRecord = null;
+            DropLocalCopy();
         }
     }
 }

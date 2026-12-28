@@ -41,6 +41,52 @@ public class UsbmuxPairingTests
 
     [TestMethod]
     [Timeout(30000)]
+    [DataRow("")]
+    [DataRow("<?xml version=\"1.0\"?><plist><dict><key>Host")]
+    public void ADamagedLocalCopy_DoesNotStopTheDeviceFromPairing(string contents)
+    {
+        using FakeMux mux = new();
+        string copy = Path.Combine(PairRecords.GetHomeFolder().FullName, $"{mux.Udid}.plist");
+        try {
+            File.WriteAllText(copy, contents);
+
+            using LockdownClient client = mux.Open(new PairingStates());
+
+            Assert.IsTrue(client.IsPaired);
+        }
+        finally {
+            File.Delete(copy);
+        }
+    }
+
+    [TestMethod]
+    [Timeout(30000)]
+    public void WhenUsbmuxdKeepsAnOldRecord_TheAcceptedPairingIsUsedUntilUsbmuxdStoresOne()
+    {
+        using FakeMux mux = new() { SaveResult = 1, StoredHostId = "OLD-HOST" };
+        string copy = Path.Combine(PairRecords.HomeFolder, $"{mux.Udid}.plist");
+        try {
+            mux.RejectedHostId = "OLD-HOST";
+            mux.Open(new PairingStates()).Dispose();
+            DictionaryNode accepted = PropertyList.LoadFromByteArray(File.ReadAllBytes(copy)).AsDictionaryNode();
+
+            DictionaryNode next = PairRecords.GetPreferredPairRecord(mux.Udid, null, mux.Address);
+
+            CollectionAssert.AreEqual(accepted["HostCertificate"].AsDataNode().Value, next["HostCertificate"].AsDataNode().Value);
+
+            mux.SaveResult = 0;
+            mux.RejectedHostId = "OLD-HOST";
+            mux.Open(new PairingStates()).Dispose();
+
+            Assert.IsFalse(File.Exists(copy), "a pairing usbmuxd stored replaces the copy");
+        }
+        finally {
+            File.Delete(copy);
+        }
+    }
+
+    [TestMethod]
+    [Timeout(30000)]
     public void WhenUsbmuxdStoresThePairing_NoLocalCopyIsKept()
     {
         using FakeMux mux = new();
@@ -142,7 +188,11 @@ public class UsbmuxPairingTests
 
         public string Address => $"127.0.0.1:{((IPEndPoint) _listener.LocalEndpoint).Port}";
 
-        public int SaveResult { get; init; }
+        public int SaveResult { get; set; }
+
+        public string? StoredHostId { get; init; }
+
+        public string? RejectedHostId { get; set; }
 
         public int PieceSize { get; init; } = int.MaxValue;
 
@@ -203,6 +253,8 @@ public class UsbmuxPairingTests
             "ListDevices" => new() { { "DeviceList", new ArrayNode { new DictionaryNode {
                 { "MessageType", new StringNode("Attached") }, { "DeviceID", new IntegerNode(1) },
                 { "Properties", new DictionaryNode { { "SerialNumber", new StringNode(Udid) }, { "ConnectionType", new StringNode("USB") } } } } } } },
+            "ReadPairRecord" when StoredHostId is not null => new() { { "PairRecordData", new DataNode(PropertyList.SaveAsByteArray(
+                new DictionaryNode { { "HostID", new StringNode(StoredHostId) }, { "SystemBUID", new StringNode("TEST-BUID") }, { "HostCertificate", new DataNode([1]) } }, PlistFormat.Xml)) } },
             "ReadPairRecord" => Result(2),
             "SavePairRecord" => Result(SaveResult),
             _ => Result(0),
@@ -250,9 +302,13 @@ public class UsbmuxPairingTests
                 }
                 else if (name == "Pair") {
                     AcceptedHostId = request["PairRecord"].AsDictionaryNode()["HostID"].AsStringNode().Value;
+                    RejectedHostId = null;
                 }
                 else if (name == "StartSession") {
                     SessionHostId = request["HostID"].AsStringNode().Value;
+                    if (SessionHostId == RejectedHostId) {
+                        reply.Add("Error", new StringNode("InvalidHostID"));
+                    }
                     reply.Add("EnableSessionSSL", new BooleanNode(false));
                 }
                 else if (request.TryGetValue("Key", out PropertyNode? key)) {

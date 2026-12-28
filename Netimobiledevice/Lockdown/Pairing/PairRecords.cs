@@ -9,9 +9,9 @@ using System.Net;
 
 namespace Netimobiledevice.Lockdown.Pairing;
 
-internal static class PairRecords
+public static class PairRecords
 {
-    private static string HomeFolder => Path.Combine(
+    public static string HomeFolder => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
         ".Netimobiledevice"
     );
@@ -27,7 +27,7 @@ internal static class PairRecords
         return dir;
     }
 
-    private static DictionaryNode? GetItunesPairingRecord(string identifier, ILogger logger)
+    private static string GetItunesPairingRecordPath(string identifier)
     {
         string filePath = $"{identifier}.plist";
         if (OperatingSystem.IsMacOS()) {
@@ -42,7 +42,22 @@ internal static class PairRecords
         else {
             throw new NotSupportedException("Getting paring record for this OS is not supported.");
         }
+        return filePath;
+    }
 
+    // A copy newer than the system record is a pairing the device accepted that usbmuxd could not store.
+    private static bool IsLocalRecordNewest(string identifier, DirectoryInfo? pairingRecordsCacheDirectory)
+    {
+        string localPath = GetLocalPairingRecordPath(identifier, pairingRecordsCacheDirectory);
+        return File.Exists(localPath) && File.GetLastWriteTimeUtc(localPath) > File.GetLastWriteTimeUtc(GetItunesPairingRecordPath(identifier));
+    }
+
+    private static string GetLocalPairingRecordPath(string identifier, DirectoryInfo? pairingRecordsCacheDirectory) =>
+        Path.Combine(pairingRecordsCacheDirectory?.FullName ?? HomeFolder, $"{identifier}.plist");
+
+    private static DictionaryNode? GetItunesPairingRecord(string identifier, ILogger logger)
+    {
+        string filePath = GetItunesPairingRecordPath(identifier);
         try {
             if (File.Exists(filePath)) {
                 using (FileStream fs = File.OpenRead(filePath)) {
@@ -90,11 +105,16 @@ internal static class PairRecords
     public static DictionaryNode? GetLocalPairingRecord(string identifier, DirectoryInfo? pairingRecordsCacheDirectory, ILogger logger)
     {
         logger.LogDebug("Looking for Netimobiledevice pairing record");
-        string filePath = Path.Combine(pairingRecordsCacheDirectory?.FullName ?? HomeFolder, $"{identifier}.plist");
+        string filePath = GetLocalPairingRecordPath(identifier, pairingRecordsCacheDirectory);
 
         if (File.Exists(filePath)) {
-            using (FileStream fs = File.OpenRead(filePath)) {
-                return PropertyList.Load(fs).AsDictionaryNode();
+            byte[] record = File.ReadAllBytes(filePath);
+            try {
+                return PropertyList.LoadFromByteArray(record).AsDictionaryNode();
+            }
+            catch (Exception ex) {
+                logger.LogWarning(ex, "The local pair record could not be read; ignoring it");
+                return null;
             }
         }
         else {
@@ -105,6 +125,7 @@ internal static class PairRecords
 
     /// <summary>
     /// Looks for an existing pair record for the connected device in the following order:
+    ///  - Local Storage, when it is newer than the iTunes record
     ///  - Usbmuxd
     ///  - iTunes
     ///  - Local Storage
@@ -113,6 +134,12 @@ internal static class PairRecords
     {
         logger ??= NullLogger.Instance;
         DictionaryNode? pairRecord = null;
+
+        if (IsLocalRecordNewest(identifier, pairingRecordsCacheDirectory)
+            && GetLocalPairingRecord(identifier, pairingRecordsCacheDirectory, logger) is { Count: > 0 } newest) {
+            logger.LogDebug("Using the local pair record, which is newer than the iTunes one");
+            return newest;
+        }
 
         // First look for the usbmuxd pair record
         try {
