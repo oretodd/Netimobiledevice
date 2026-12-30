@@ -363,6 +363,7 @@ public class DeviceLinkHandlerReplyTests
         Assert.AreEqual(unchecked((int)hresult), ex.HResult);
         ArrayNode status = PropertyList.LoadFromByteArray(ReadFrame(pair.Server)).AsArrayNode();
         Assert.IsTrue(status[1].AsIntegerNode().SignedValue < 0, "The device must be told the request failed.");
+        Assert.IsTrue(File.Exists(Path.Combine(_root, locked)));
     }
 
     [TestMethod]
@@ -406,6 +407,21 @@ public class DeviceLinkHandlerReplyTests
 
         Assert.AreEqual("new", File.ReadAllText(path));
         Assert.AreEqual(1, Directory.GetFiles(_root).Length, "No temp file may be left behind.");
+    }
+
+    [TestMethod]
+    [Timeout(15000)]
+    public async Task ValidStatusPlistReleasedDuringTheWait_IsNotTakenForDamaged()
+    {
+        string path = Path.Combine(_root, "Status.plist");
+        File.WriteAllBytes(path, PropertyList.SaveAsByteArray(new BackupStatus().ToPlist(), PlistFormat.Binary));
+        using var holder = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.None);
+
+        Assert.IsTrue(await new FileLockRetry(new OnWarning(holder.Dispose), FileLockRetry.DefaultLimit).RunAsync(
+            () => Mobilebackup2Service.IsStatusPlistReadable(path, NullLogger.Instance), CancellationToken.None));
+
+        File.WriteAllBytes(path, [1, 2, 3]);
+        Assert.IsFalse(Mobilebackup2Service.IsStatusPlistReadable(path, NullLogger.Instance));
     }
 
     private sealed class OnWarning(Action action) : ILogger

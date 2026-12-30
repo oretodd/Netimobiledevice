@@ -436,7 +436,7 @@ public sealed class Mobilebackup2Service(
                                 BackupStatus status = new BackupStatus() { IsFullBackup = fullBackup };
                                 await dl.FileLocks.RunAsync(() => AtomicFile.WriteAllBytes(statusPlistPath, PropertyList.SaveAsByteArray(status.ToPlist(), PlistFormat.Binary)), _internalCts.Token, accessDeniedMeansInUse: true).ConfigureAwait(false);
                             }
-                            else if (!IsStatusPlistReadable(statusPlistPath)) {
+                            else if (!await dl.FileLocks.RunAsync(() => IsStatusPlistReadable(statusPlistPath, Logger), _internalCts.Token).ConfigureAwait(false)) {
                                 Logger.LogWarning(
                                     "Status.plist at {StatusPath} is torn/unparseable — rewriting a clean incremental baseline (New/Finished); the backup stays INCREMENTAL, never degrading to full (#2198 P1-3)",
                                     statusPlistPath);
@@ -609,14 +609,14 @@ public sealed class Mobilebackup2Service(
     /// well-formed status plist. A torn/truncated file (interrupted write) returns false so the caller
     /// repairs it to a clean incremental baseline instead of handing the device a malformed plist.
     /// </summary>
-    private bool IsStatusPlistReadable(string statusPlistPath) {
+    internal static bool IsStatusPlistReadable(string statusPlistPath, ILogger logger) {
         try {
             DictionaryNode node = PropertyList.LoadFromByteArray(File.ReadAllBytes(statusPlistPath)).AsDictionaryNode();
-            BackupStatus.ParsePlist(node, Logger);
+            BackupStatus.ParsePlist(node, logger);
             return true;
         }
-        catch (Exception ex) {
-            Logger.LogDebug(ex, "Status.plist at {StatusPath} failed to parse (#2198 P1-3)", statusPlistPath);
+        catch (Exception ex) when (ex.HResult != FileLockRetry.SharingViolation) {
+            logger.LogDebug(ex, "Status.plist at {StatusPath} failed to parse (#2198 P1-3)", statusPlistPath);
             return false;
         }
     }

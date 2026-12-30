@@ -7,7 +7,7 @@ using System.Threading.Tasks;
 namespace Netimobiledevice.Backup;
 
 internal sealed class FileLockRetry(ILogger logger, TimeSpan limit) {
-    private const int SharingViolation = unchecked((int) 0x80070020);
+    internal const int SharingViolation = unchecked((int) 0x80070020);
     private const int AccessDenied = unchecked((int) 0x80070005);
     private static readonly TimeSpan PollInterval = TimeSpan.FromMilliseconds(100);
 
