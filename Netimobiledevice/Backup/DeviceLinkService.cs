@@ -199,6 +199,8 @@ internal sealed class DeviceLinkService : IDisposable {
     // if (!IsCancellationRequested) { send } guards.
     private readonly DeviceLinkResponseGuarantees _responseGuarantees;
 
+    internal FileLockRetry FileLocks { get; init; }
+
     // ScribeHold fork (#2181/#2190): the active USB inter-message silence bound the DlLoop applies.
     // Seeded in the ctor from the connection's TransportTimeoutPolicy so the value the host derived
     // from BackupConfiguration.UsbInterMessageSilenceBoundSec (assigned onto the ServiceConnection by
@@ -318,6 +320,7 @@ internal sealed class DeviceLinkService : IDisposable {
         _ignoreTransferErrors = ignoreTransferErrors;
         _performBackupSizeCheck = performBackupSizeCheck;
         _logger = logger ?? NullLogger.Instance;
+        FileLocks = new FileLockRetry(_logger, FileLockRetry.DefaultLimit);
 
         // #2190: seed the DlLoop inter-message silence bound from the connection's transport policy so
         // the host-configured UsbInterMessageSilenceBoundSec (carried on the ServiceConnection via
@@ -450,34 +453,34 @@ internal sealed class DeviceLinkService : IDisposable {
         string source = Path.Combine(_rootPath, msg[1].AsStringNode().Value);
         string dest = Path.Combine(_rootPath, msg[2].AsStringNode().Value);
         if (Path.Exists(source) && !IsSamePath(source, dest)) {
-            DeletePath(dest);
-            CopyPath(source, dest);
+            await DeletePath(dest, cancellationToken).ConfigureAwait(false);
+            await CopyPath(source, dest, cancellationToken).ConfigureAwait(false);
         }
         await guard.SendTerminatingStatusAsync(0, string.Empty, null, cancellationToken).ConfigureAwait(false);
     }
 
-    private static void CopyPath(string source, string dest) {
+    private async Task CopyPath(string source, string dest, CancellationToken cancellationToken) {
         if (!Directory.Exists(source)) {
-            File.Copy(source, dest);
+            await FileLocks.RunAsync(() => File.Copy(source, dest), cancellationToken).ConfigureAwait(false);
             return;
         }
         Directory.CreateDirectory(dest);
         foreach (string entry in Directory.EnumerateFileSystemEntries(source)) {
-            CopyPath(entry, Path.Combine(dest, Path.GetFileName(entry)));
+            await CopyPath(entry, Path.Combine(dest, Path.GetFileName(entry)), cancellationToken).ConfigureAwait(false);
         }
     }
 
     private static bool IsSamePath(string a, string b) =>
         string.Equals(Path.GetFullPath(a), Path.GetFullPath(b), StringComparison.OrdinalIgnoreCase);
 
-    private static void DeletePath(string path) {
+    private Task DeletePath(string path, CancellationToken cancellationToken) => FileLocks.RunAsync(() => {
         if (File.Exists(path)) {
             File.Delete(path);
         }
         else if (Directory.Exists(path)) {
             Directory.Delete(path, true);
         }
-    }
+    }, cancellationToken);
 
     /// <summary>
     /// Manages the CreateDirectory device message.
@@ -620,7 +623,7 @@ internal sealed class DeviceLinkService : IDisposable {
             while (true) {
                 int bytesRead;
                 try {
-                    fs ??= File.OpenRead(filePath);
+                    fs ??= await FileLocks.RunAsync(() => File.OpenRead(filePath), cancellationToken).ConfigureAwait(false);
                     bytesRead = await fs.ReadAsync(chunk.AsMemory(0, FILE_DATA_CHUNK_SIZE), cancellationToken).ConfigureAwait(false);
                 }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) {
@@ -700,13 +703,13 @@ internal sealed class DeviceLinkService : IDisposable {
 
             string dest = Path.Combine(_rootPath, newPath);
             if (!IsSamePath(source, dest)) {
-                DeletePath(dest);
+                await DeletePath(dest, cancellationToken).ConfigureAwait(false);
             }
             if (Directory.Exists(source)) {
-                Directory.Move(source, dest);
+                await FileLocks.RunAsync(() => Directory.Move(source, dest), cancellationToken, accessDeniedMeansInUse: true).ConfigureAwait(false);
             }
             else {
-                File.Move(source, dest);
+                await FileLocks.RunAsync(() => File.Move(source, dest), cancellationToken).ConfigureAwait(false);
             }
         }
 
@@ -891,7 +894,7 @@ internal sealed class DeviceLinkService : IDisposable {
                 _logger.LogWarning("Empty file to remove.");
             }
             else {
-                DeletePath(Path.Combine(_rootPath, filename.Value));
+                await DeletePath(Path.Combine(_rootPath, filename.Value), cancellationToken).ConfigureAwait(false);
             }
         }
 
@@ -1038,11 +1041,13 @@ internal sealed class DeviceLinkService : IDisposable {
                 if (_fileStream is null && !_discarding) {
                     _discarding = ShouldDiscardFile?.Invoke(backupFile.DevicePath) ?? false;
                     if (_discarding) {
-                        using (File.Create(backupFile.LocalPath)) { }
+                        using (await FileLocks.RunAsync(() => File.Create(backupFile.LocalPath), cancellationToken).ConfigureAwait(false)) { }
                     }
                     else {
-                        RemoveExpiredFile(backupFile.LocalPath);
-                        _fileStream = File.OpenWrite(backupFile.LocalPath);
+                        _fileStream = await FileLocks.RunAsync(() => {
+                            RemoveExpiredFile(backupFile.LocalPath);
+                            return File.OpenWrite(backupFile.LocalPath);
+                        }, cancellationToken).ConfigureAwait(false);
                         _fileStream.Seek(0, SeekOrigin.End);
                     }
                 }
