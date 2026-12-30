@@ -3,6 +3,7 @@ using System.Net;
 using System.Net.Sockets;
 using System.Reflection;
 using System.Text;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Netimobiledevice.Backup;
 using Netimobiledevice.Lockdown;
@@ -61,7 +62,7 @@ public class DeviceLinkHandlerReplyTests
 
         try {
             using SocketPair pair = SocketPair.CreateConnected();
-            using DeviceLinkService dl = CreateService(pair);
+            using DeviceLinkService dl = CreateService(pair, new FileLockRetry(NullLogger.Instance, ShortLimit));
 
             await InvokeHandler(dl, DeviceLinkMessage.DownloadFiles,
                 [new StringNode(DeviceLinkMessage.DownloadFiles), new ArrayNode { new StringNode(name) }]);
@@ -254,6 +255,166 @@ public class DeviceLinkHandlerReplyTests
         Assert.AreEqual(205UL, ex.DeviceErrorCode);
     }
 
+    private static readonly TimeSpan ShortLimit = TimeSpan.FromMilliseconds(250);
+
+    private static ArrayNode LockableRequest(string command) => command switch {
+        DeviceLinkMessage.MoveItems => [new StringNode(command), new DictionaryNode { { "src", new StringNode("dest") } }],
+        DeviceLinkMessage.CopyItem => [new StringNode(command), new StringNode("src"), new StringNode("dest")],
+        DeviceLinkMessage.RemoveItems => [new StringNode(command), new ArrayNode { new StringNode("src") }],
+        DeviceLinkMessage.UploadFiles => [new StringNode(command), new DictionaryNode(), new IntegerNode(0), new IntegerNode(0)],
+        _ => throw new ArgumentOutOfRangeException(nameof(command))
+    };
+
+    // Puts "new" at src and "old" at dest, and queues an upload of "new" to dest.
+    private FileStream PrepareLocked(string command, string locked, SocketPair pair)
+    {
+        string lockedPath = Path.Combine(_root, locked);
+        Directory.CreateDirectory(Path.GetDirectoryName(lockedPath)!);
+        foreach ((string name, string content) in new[] { ("src", "new"), ("dest", "old") }) {
+            if (!Directory.Exists(Path.Combine(_root, name))) {
+                File.WriteAllText(Path.Combine(_root, name), content);
+            }
+        }
+        if (locked != "src" && locked != "dest") {
+            File.WriteAllText(lockedPath, "new");
+        }
+        if (command == DeviceLinkMessage.UploadFiles) {
+            pair.Server.Send([
+                .. Frame(Encoding.UTF8.GetBytes("dev/a")), .. Frame(Encoding.UTF8.GetBytes("dest")),
+                .. Frame([(byte)ResultCode.FileData, .. Encoding.UTF8.GetBytes("new")]), .. Frame([(byte)ResultCode.Success]),
+                .. BigEndian(0)]);
+        }
+        return new FileStream(lockedPath, FileMode.Open, FileAccess.Read, FileShare.None);
+    }
+
+    [TestMethod]
+    [Timeout(15000)]
+    [DataRow(DeviceLinkMessage.MoveItems, "src", "dest")]
+    [DataRow(DeviceLinkMessage.MoveItems, "dest", "dest")]
+    [DataRow(DeviceLinkMessage.MoveItems, "src/sub/a", "dest/sub/a", DisplayName = "MoveItems, open file inside the moved folder")]
+    [DataRow(DeviceLinkMessage.CopyItem, "src", "dest")]
+    [DataRow(DeviceLinkMessage.CopyItem, "src/sub/a", "dest/sub/a", DisplayName = "CopyItem, open file inside the copied folder")]
+    [DataRow(DeviceLinkMessage.RemoveItems, "src", null)]
+    [DataRow(DeviceLinkMessage.RemoveItems, "src/sub/a", null, DisplayName = "RemoveItems, open file inside the removed folder")]
+    [DataRow(DeviceLinkMessage.UploadFiles, "dest", "dest")]
+    public async Task FileReleasedDuringTheWait_CompletesTheRequest(string command, string locked, string? expectedNew)
+    {
+        using SocketPair pair = SocketPair.CreateConnected();
+        using FileStream holder = PrepareLocked(command, locked, pair);
+        using DeviceLinkService dl = CreateService(pair, new FileLockRetry(new OnWarning(holder.Dispose), FileLockRetry.DefaultLimit));
+
+        await InvokeHandler(dl, command, LockableRequest(command));
+
+        Assert.IsTrue(holder.SafeFileHandle.IsClosed, "The request must have met the lock.");
+        ArrayNode status = PropertyList.LoadFromByteArray(ReadFrame(pair.Server)).AsArrayNode();
+        Assert.AreEqual(0L, status[1].AsIntegerNode().SignedValue);
+        if (expectedNew is null) {
+            Assert.IsFalse(Path.Exists(Path.Combine(_root, "src")));
+        }
+        else {
+            Assert.AreEqual("new", File.ReadAllText(Path.Combine(_root, expectedNew)));
+        }
+    }
+
+    [TestMethod]
+    [Timeout(15000)]
+    public async Task UploadFiles_DiscardedFileReleasedDuringTheWait_IsEmptied()
+    {
+        using SocketPair pair = SocketPair.CreateConnected();
+        using FileStream holder = PrepareLocked(DeviceLinkMessage.UploadFiles, "dest", pair);
+        using DeviceLinkService dl = CreateService(pair, new FileLockRetry(new OnWarning(holder.Dispose), FileLockRetry.DefaultLimit));
+        dl.ShouldDiscardFile = _ => true;
+
+        await InvokeHandler(dl, DeviceLinkMessage.UploadFiles, LockableRequest(DeviceLinkMessage.UploadFiles));
+
+        Assert.AreEqual(0L, new FileInfo(Path.Combine(_root, "dest")).Length);
+    }
+
+    [TestMethod]
+    [Timeout(15000)]
+    public async Task DownloadFiles_FileReleasedDuringTheWait_IsSent()
+    {
+        using SocketPair pair = SocketPair.CreateConnected();
+        using FileStream holder = PrepareLocked(DeviceLinkMessage.DownloadFiles, "src", pair);
+        using DeviceLinkService dl = CreateService(pair, new FileLockRetry(new OnWarning(holder.Dispose), FileLockRetry.DefaultLimit));
+
+        await InvokeHandler(dl, DeviceLinkMessage.DownloadFiles,
+            [new StringNode(DeviceLinkMessage.DownloadFiles), new ArrayNode { new StringNode("src") }]);
+
+        Assert.AreEqual("src", Encoding.UTF8.GetString(ReadFrame(pair.Server)));
+        CollectionAssert.AreEqual((byte[])[(byte)ResultCode.FileData, .. "new"u8], ReadFrame(pair.Server));
+    }
+
+    [TestMethod]
+    [Timeout(15000)]
+    [DataRow(DeviceLinkMessage.MoveItems, "src", 0x80070020)]
+    [DataRow(DeviceLinkMessage.MoveItems, "src/sub/a", 0x80070005)]
+    [DataRow(DeviceLinkMessage.CopyItem, "src", 0x80070020)]
+    [DataRow(DeviceLinkMessage.RemoveItems, "src", 0x80070020)]
+    [DataRow(DeviceLinkMessage.UploadFiles, "dest", 0x80070020)]
+    public async Task FileThatStaysLocked_FailsWithTheWindowsErrorAndAnErrorStatus(string command, string locked, uint hresult)
+    {
+        using SocketPair pair = SocketPair.CreateConnected();
+        using FileStream holder = PrepareLocked(command, locked, pair);
+        using DeviceLinkService dl = CreateService(pair, new FileLockRetry(NullLogger.Instance, ShortLimit));
+
+        IOException ex = await Assert.ThrowsExactlyAsync<IOException>(() => InvokeHandler(dl, command, LockableRequest(command)));
+
+        Assert.AreEqual(unchecked((int)hresult), ex.HResult);
+        ArrayNode status = PropertyList.LoadFromByteArray(ReadFrame(pair.Server)).AsArrayNode();
+        Assert.IsTrue(status[1].AsIntegerNode().SignedValue < 0, "The device must be told the request failed.");
+    }
+
+    [TestMethod]
+    [Timeout(5000)]
+    public async Task CancellingDuringTheWait_EndsItAndSendsAnErrorStatus()
+    {
+        using var cts = new CancellationTokenSource();
+        using SocketPair pair = SocketPair.CreateConnected();
+        using FileStream holder = PrepareLocked(DeviceLinkMessage.MoveItems, "src", pair);
+        using DeviceLinkService dl = CreateService(pair, new FileLockRetry(new OnWarning(cts.Cancel), TimeSpan.FromMinutes(1)));
+
+        await Assert.ThrowsAsync<OperationCanceledException>(() =>
+            InvokeHandler(dl, DeviceLinkMessage.MoveItems, LockableRequest(DeviceLinkMessage.MoveItems), cts.Token));
+
+        ArrayNode status = PropertyList.LoadFromByteArray(ReadFrame(pair.Server)).AsArrayNode();
+        Assert.IsTrue(status[1].AsIntegerNode().SignedValue < 0);
+    }
+
+    [TestMethod]
+    [DataRow(0x80070070, DisplayName = "disk full")]
+    [DataRow(0x80070005, DisplayName = "access denied")]
+    public async Task OtherErrors_AreNotRetried(uint hresult)
+    {
+        int calls = 0;
+        await Assert.ThrowsExactlyAsync<IOException>(() => new FileLockRetry(NullLogger.Instance, TimeSpan.FromMinutes(1)).RunAsync(
+            () => { calls++; throw new IOException("x", unchecked((int)hresult)); }, CancellationToken.None));
+
+        Assert.AreEqual(1, calls);
+    }
+
+    [TestMethod]
+    [Timeout(15000)]
+    public async Task ReplacingAnOpenFileByRename_WaitsForItsRelease()
+    {
+        string path = Path.Combine(_root, "Status.plist");
+        File.WriteAllText(path, "old");
+        using var holder = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+
+        await new FileLockRetry(new OnWarning(holder.Dispose), FileLockRetry.DefaultLimit).RunAsync(
+            () => AtomicFile.WriteAllBytes(path, "new"u8.ToArray()), CancellationToken.None, accessDeniedMeansInUse: true);
+
+        Assert.AreEqual("new", File.ReadAllText(path));
+        Assert.AreEqual(1, Directory.GetFiles(_root).Length, "No temp file may be left behind.");
+    }
+
+    private sealed class OnWarning(Action action) : ILogger
+    {
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+        public bool IsEnabled(LogLevel logLevel) => true;
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter) => action();
+    }
+
     private static byte[] Frame(byte[] payload) => [.. BigEndian(payload.Length), .. payload];
 
     private static byte[] BigEndian(int value)
@@ -263,15 +424,17 @@ public class DeviceLinkHandlerReplyTests
         return bytes;
     }
 
-    private DeviceLinkService CreateService(SocketPair pair) =>
-        new(CreateServiceConnection(pair.Client), _root, new Version(17, 0), logger: NullLogger.Instance);
+    private DeviceLinkService CreateService(SocketPair pair, FileLockRetry? fileLocks = null) =>
+        new(CreateServiceConnection(pair.Client), _root, new Version(17, 0), logger: NullLogger.Instance) {
+            FileLocks = fileLocks ?? new FileLockRetry(NullLogger.Instance, FileLockRetry.DefaultLimit)
+        };
 
-    private static Task InvokeHandler(DeviceLinkService dl, string command, ArrayNode message)
+    private static Task InvokeHandler(DeviceLinkService dl, string command, ArrayNode message, CancellationToken cancellationToken = default)
     {
         var handlers = (Dictionary<string, Func<ArrayNode, CancellationToken, Task>>)typeof(DeviceLinkService)
             .GetProperty("DeviceLinkHandlers", BindingFlags.NonPublic | BindingFlags.Instance)!
             .GetValue(dl)!;
-        return handlers[command](message, CancellationToken.None);
+        return handlers[command](message, cancellationToken);
     }
 
     private static byte[] ReadFrame(Socket socket)

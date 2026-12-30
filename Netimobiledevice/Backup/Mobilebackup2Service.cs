@@ -416,14 +416,14 @@ public sealed class Mobilebackup2Service(
                                 // FileMode.OpenOrCreate WITHOUT truncation — when the new plist is shorter than the
                                 // last one (e.g. an app was uninstalled) the stale tail bytes after </plist>
                                 // survived, handing the device a malformed plist. Truncate-on-open fixes it.
-                                using (FileStream fs = new FileStream(infoPlistPath, FileMode.Create, FileAccess.Write)) {
+                                using (FileStream fs = await dl.FileLocks.RunAsync(() => new FileStream(infoPlistPath, FileMode.Create, FileAccess.Write), _internalCts.Token).ConfigureAwait(false)) {
                                     byte[] infoPlistData = PropertyList.SaveAsByteArray(infoPlist, PlistFormat.Xml);
                                     await fs.WriteAsync(infoPlistData, _internalCts.Token).ConfigureAwait(false);
                                     FileReceived?.Invoke(this, new BackupFileEventArgs(new BackupFile(string.Empty, infoPlistPath, deviceDirectory)));
                                 }
                             }
 
-                            fullBackup = PrepareManifestForBackup(Path.Combine(deviceDirectory, "Manifest.plist"), fullBackup, Logger);
+                            fullBackup = await dl.FileLocks.RunAsync(() => PrepareManifestForBackup(Path.Combine(deviceDirectory, "Manifest.plist"), fullBackup, Logger), _internalCts.Token).ConfigureAwait(false);
                             LastBackupWasFull = fullBackup;
 
                             // Create Status.plist file if doesn't exist.
@@ -434,14 +434,14 @@ public sealed class Mobilebackup2Service(
                             string statusPlistPath = Path.Combine(deviceDirectory, "Status.plist");
                             if (fullBackup || !File.Exists(statusPlistPath)) {
                                 BackupStatus status = new BackupStatus() { IsFullBackup = fullBackup };
-                                await AtomicFile.WriteAllBytesAsync(statusPlistPath, PropertyList.SaveAsByteArray(status.ToPlist(), PlistFormat.Binary), _internalCts.Token).ConfigureAwait(false);
+                                await dl.FileLocks.RunAsync(() => AtomicFile.WriteAllBytes(statusPlistPath, PropertyList.SaveAsByteArray(status.ToPlist(), PlistFormat.Binary)), _internalCts.Token, accessDeniedMeansInUse: true).ConfigureAwait(false);
                             }
                             else if (!IsStatusPlistReadable(statusPlistPath)) {
                                 Logger.LogWarning(
                                     "Status.plist at {StatusPath} is torn/unparseable — rewriting a clean incremental baseline (New/Finished); the backup stays INCREMENTAL, never degrading to full (#2198 P1-3)",
                                     statusPlistPath);
                                 BackupStatus repaired = new BackupStatus() { IsFullBackup = false };
-                                await AtomicFile.WriteAllBytesAsync(statusPlistPath, PropertyList.SaveAsByteArray(repaired.ToPlist(), PlistFormat.Binary), _internalCts.Token).ConfigureAwait(false);
+                                await dl.FileLocks.RunAsync(() => AtomicFile.WriteAllBytes(statusPlistPath, PropertyList.SaveAsByteArray(repaired.ToPlist(), PlistFormat.Binary)), _internalCts.Token, accessDeniedMeansInUse: true).ConfigureAwait(false);
                             }
 
                             DictionaryNode message = new DictionaryNode() {
